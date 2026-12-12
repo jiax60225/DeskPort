@@ -1,0 +1,170 @@
+﻿{
+    "version":  "2.0",
+    "global":  {
+                   "backupRoot":  "D:\\DeskPortBackup",
+                   "createPreRestoreBackup":  true
+               },
+    "modules":  {
+                    "notepadpp":  {
+                                      "items":  {
+                                                    "settings":  {
+                                                                     "backup":  true,
+                                                                     "restore":  true
+                                                                 },
+                                                    "plugins":  {
+                                                                    "restore":  true,
+                                                                    "backup":  true
+                                                                },
+                                                    "pluginSettings":  {
+                                                                           "restore":  true,
+                                                                           "backup":  true
+                                                                       }
+                                                },
+                                      "enabled":  true
+                                  },
+                    "dbeaver":  {
+                                    "items":  {
+                                                  "connections":  {
+                                                                      "backup":  true,
+                                                                      "restore":  true
+                                                                  },
+                                                  "drivers":  {
+                                                                  "backup":  true,
+                                                                  "restore":  true
+                                                              },
+                                                  "sqlScripts":  {
+                                                                     "backup":  true,
+                                                                     "restore":  true
+                                                                 },
+                                                  "uiSettings":  {
+                                                                     "backup":  true,
+                                                                     "restore":  true
+                                                                 }
+                                              },
+                                    "enabled":  false
+                                },
+                    "idea":  {
+                                 "items":  {
+                                               "settings":  {
+                                                                "backup":  true,
+                                                                "restore":  true
+                                                            },
+                                               "plugins":  {
+                                                               "backup":  false,
+                                                               "restore":  false
+                                                           },
+                                               "keymaps":  {
+                                                               "backup":  true,
+                                                               "restore":  true
+                                                           },
+                                               "templates":  {
+                                                                 "backup":  true,
+                                                                 "restore":  true
+                                                             },
+                                               "codeStyles":  {
+                                                                  "backup":  true,
+                                                                  "restore":  true
+                                                              },
+                                               "inspections":  {
+                                                                   "backup":  true,
+                                                                   "restore":  true
+                                                               }
+                                           },
+                                 "enabled":  false
+                             },
+                    "codex":  {
+                                  "items":  {
+                                                "config":  {
+                                                               "backup":  true,
+                                                               "restore":  true
+                                                           },
+                                                "agents":  {
+                                                               "backup":  true,
+                                                               "restore":  true
+                                                           },
+                                                "rules":  {
+                                                              "backup":  true,
+                                                              "restore":  true
+                                                          },
+                                                "skills":  {
+                                                               "backup":  true,
+                                                               "restore":  true
+                                                           }
+                                            },
+                                  "enabled":  false
+                              },
+                    "powershell":  {
+                                       "items":  {
+                                                     "profile":  {
+                                                                     "backup":  true,
+                                                                     "restore":  true
+                                                                 },
+                                                     "scripts":  {
+                                                                     "backup":  false,
+                                                                     "restore":  false
+                                                                 },
+                                                     "modules":  {
+                                                                     "backup":  false,
+                                                                     "restore":  false
+                                                                 },
+                                                     "inventory":  {
+                                                                       "backup":  true,
+                                                                       "restore":  false
+                                                                   }
+                                                 },
+                                       "enabled":  false
+                                   },
+                    "windowsTerminal":  {
+                                            "items":  {
+                                                          "settings":  {
+                                                                           "backup":  true,
+                                                                           "restore":  true
+                                                                       },
+                                                          "fragments":  {
+                                                                            "backup":  true,
+                                                                            "restore":  true
+                                                                        }
+                                                      },
+                                            "enabled":  false
+                                        },
+                    "git":  {
+                                "items":  {
+                                              "config":  {
+                                                             "backup":  true,
+                                                             "restore":  true
+                                                         },
+                                              "ignore":  {
+                                                             "backup":  true,
+                                                             "restore":  true
+                                                         }
+                                          },
+                                "enabled":  false
+                            },
+                    "maven":  {
+                                  "items":  {
+                                                "settings":  {
+                                                                 "backup":  true,
+                                                                 "restore":  true
+                                                             },
+                                                "toolchains":  {
+                                                                   "backup":  true,
+                                                                   "restore":  true
+                                                               }
+                                            },
+                                  "enabled":  false
+                              },
+                    "jdk":  {
+                                "items":  {
+                                              "inventory":  {
+                                                                "backup":  true,
+                                                                "restore":  false
+                                                            },
+                                              "environment":  {
+                                                                  "backup":  true,
+                                                                  "restore":  false
+                                                              }
+                                          },
+                                "enabled":  false
+                            }
+                }
+}

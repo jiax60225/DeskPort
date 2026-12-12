@@ -1,0 +1,8 @@
+logs/
+backups/
+*.log
+*.zip
+.tmp/
+/程序文件/transfer/
+/恢复包/
+/Microsoft/Windows/PowerShell/ModuleAnalysisCache

@@ -1,0 +1,40 @@
+{
+  "note": "Only enabled=true entries are installed. Verify IDs with winget search before enabling.",
+  "packages": [
+    {
+      "name": "Git",
+      "id": "Git.Git",
+      "enabled": false
+    },
+    {
+      "name": "PowerShell 7",
+      "id": "Microsoft.PowerShell",
+      "enabled": false
+    },
+    {
+      "name": "Windows Terminal",
+      "id": "Microsoft.WindowsTerminal",
+      "enabled": false
+    },
+    {
+      "name": "DBeaver Community",
+      "id": "DBeaver.DBeaver",
+      "enabled": false
+    },
+    {
+      "name": "IntelliJ IDEA Community",
+      "id": "JetBrains.IntelliJIDEA.Community",
+      "enabled": false
+    },
+    {
+      "name": "Apache Maven",
+      "id": "Apache.Maven",
+      "enabled": false
+    },
+    {
+      "name": "Eclipse Temurin JDK 21",
+      "id": "EclipseAdoptium.Temurin.21.JDK",
+      "enabled": false
+    }
+  ]
+}

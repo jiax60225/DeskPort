@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<job id="DeskPort">
+  <script language="JScript"><![CDATA[
+    var shell = new ActiveXObject("WScript.Shell");
+    var files = new ActiveXObject("Scripting.FileSystemObject");
+    var folder = files.GetParentFolderName(WScript.ScriptFullName);
+    var script = files.BuildPath(folder, "程序文件\\StartDeskPortGui.ps1");
+    var mode = "Wizard";
+
+    if (WScript.ScriptName == "恢复工作环境.wsf") {
+        var data = files.BuildPath(folder, "DeskPortData");
+        var latest = "", latestTime = "";
+        if (files.FolderExists(data)) {
+            var dirs = new Enumerator(files.GetFolder(data).SubFolders);
+            for (; !dirs.atEnd(); dirs.moveNext()) {
+                var name = dirs.item().Name;
+                var match = /^(?:DeskPortBackup|OfficeBackup)_(\d{8}_\d{6}_\d{3})$/.exec(name);
+                if (match && match[1] > latestTime && files.FileExists(files.BuildPath(dirs.item().Path, "ready"))) {
+                    latest = name;
+                    latestTime = match[1];
+                }
+            }
+        }
+        if (!latest) {
+            shell.Popup("没有找到完整的迁移数据，请在旧电脑上重新迁移。", 0, "DeskPort", 48);
+            WScript.Quit(1);
+        }
+        var runtime = files.BuildPath(data, latest);
+        script = files.BuildPath(runtime, "StartDeskPortGui.ps1");
+        if (/^OfficeBackup_/.test(latest) && !files.FileExists(script)) {
+            script = files.BuildPath(runtime, "StartOfficeSetupGui.ps1");
+        }
+        mode = "Import";
+    } else if (!files.FileExists(script)) {
+      script = files.BuildPath(folder, "DeskPort\\StartDeskPortGui.ps1");
+      mode = "Import";
+    }
+    if (!files.FileExists(script)) {
+        shell.Popup("找不到启动文件，请保留入口旁的完整数据目录。", 0, "DeskPort", 48);
+      WScript.Quit(1);
+    }
+
+    var powershell = shell.ExpandEnvironmentStrings("%SystemRoot%") +
+      "\\System32\\WindowsPowerShell\\v1.0\\powershell.exe";
+    var command = '"' + powershell + '" -NoProfile -STA -ExecutionPolicy RemoteSigned -File "' +
+      script + '" -Mode ' + mode;
+    try {
+      var exitCode = shell.Run(command, 0, true);
+      WScript.Quit(exitCode);
+    } catch (error) {
+      shell.Popup("无法启动 DeskPort。\n" + error.message, 0, "DeskPort", 16);
+      WScript.Quit(1);
+    }
+  ]]></script>
+</job>
