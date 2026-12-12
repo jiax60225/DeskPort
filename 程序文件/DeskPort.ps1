@@ -5,6 +5,8 @@ param(
     [string]$Mode = "Menu",
     [string]$BackupSet,
     [switch]$Gui,
+    [switch]$SingleFile,
+    [switch]$IsoImage,
     [string]$PackageConfigJson,
     [string]$PortableRoot
 )
@@ -75,8 +77,14 @@ function BackupRoot {
     $v = [string](Prop (Prop $script:Cfg "global") "backupRoot" "D:\DeskPortBackup")
     return [Environment]::ExpandEnvironmentVariables($v)
 }
+function GetDeskPortReportRoot {
+    if ($Mode -eq 'Import' -and ($SingleFile -or [IO.DriveInfo]::new([IO.Path]::GetPathRoot($Base)).DriveType -eq 'CDRom')) {
+        return ResolveContainedPath $env:LOCALAPPDATA 'DeskPort'
+    }
+    return BackupRoot
+}
 function Log([string]$Message, [string]$Level = "INFO") {
-    $dir = Join-Path (BackupRoot) "logs"
+    $dir = Join-Path (GetDeskPortReportRoot) "logs"
     New-Item -ItemType Directory -Path $dir -Force | Out-Null
     $line = "{0} [{1}] {2}" -f (Get-Date -Format "yyyy-MM-dd HH:mm:ss"),$Level,$Message
     Add-Content -LiteralPath (Join-Path $dir "DeskPort.log") -Value $line -Encoding UTF8
@@ -93,7 +101,39 @@ function AddSpec($List,[string]$M,[string]$I,[string]$P,[string]$Kind="File",[st
         $List.Add([pscustomobject]@{Module=$M;Item=$I;Path=$P;Kind=$Kind;Transform=$Transform;CanRestore=$CanRestore;PortablePath=$PortablePath}) | Out-Null
     }
 }
-function GetSpecs($Config=$script:Cfg) {
+function GetCustomFileExclusions {
+    $privateFiles + @(
+        '*.exe','*.dll','*.cmd','*.bat','*.ps1','*.psm1','*.vbs','*.js','*.wsf','*.lnk','*.msi','*.com','*.scr','*.hta','*.url',
+        '*token*','*password*','*credential*','*secret*','Cookies','Login Data','Local State','.gitconfig','.npmrc','.pypirc','.bashrc','.profile','.zshrc'
+    )
+}
+function GetCustomDirectoryExclusions {
+    $privateDirectories + @(
+        '.git','.aws','.azure','.kube','.codex','.m2','JetBrains','DeskPort','DeskPortData','DBeaverData','Startup',
+        'User Data','Cache','Code Cache','GPUCache','Credentials','Vault','Protect','WindowsPowerShell','PowerShell'
+    )
+}
+function ResolveCustomSetting([string]$PortablePath,[string]$Kind) {
+    if ($Kind -notin 'File','Directory' -or $PortablePath -notmatch '^%(APPDATA|LOCALAPPDATA|USERPROFILE|MYDOCUMENTS)%\\(.+)$') {
+        throw '请选择当前用户的 AppData、文档或用户目录中的配置文件或应用子目录。'
+    }
+    $relative = $Matches[2]
+    $token = $Matches[1]
+    $parts = $relative -split '[\\/]'
+    $blockedFiles = GetCustomFileExclusions
+    $blockedDirs = GetCustomDirectoryExclusions
+    if (($parts | Where-Object { $_ -in $blockedDirs }) -or
+        ($token -eq 'USERPROFILE' -and $parts[0] -in 'AppData','Documents','Desktop','Downloads','Pictures','Videos','Music' -and ($parts.Count -eq 1 -or $parts[0] -eq 'AppData')) -or
+        ($token -in 'APPDATA','LOCALAPPDATA' -and $parts[0] -in 'Microsoft','Packages','Programs','Temp','Google','Mozilla','BraveSoftware') -or
+        ($blockedFiles | Where-Object { $parts[-1] -like $_ })) {
+        throw '该路径包含隐私数据、程序或需要专门处理的配置。请使用内置选项，或改选单独的普通设置文件。'
+    }
+    $path = ExpandPortable $PortablePath
+    if ((Portable $path) -ne $PortablePath) { throw '请选择应用自己的配置子目录。' }
+    return $path
+}
+
+function GetSpecs($Config=$script:Cfg,[switch]$RequireCustom) {
     $L = New-Object 'System.Collections.Generic.List[object]'
     if ($Config.modules.notepadpp.enabled) { AddNppSpecs $L (GetNppInstall) }
     $userProfile = $env:USERPROFILE; $app = $env:APPDATA; $local = $env:LOCALAPPDATA
@@ -170,6 +210,17 @@ function GetSpecs($Config=$script:Cfg) {
 
     AddSpec $L "jdk" "inventory" "__GENERATED__" "Generated" "None" $false
     AddSpec $L "jdk" "environment" "__GENERATED__" "Generated" "None" $false
+    foreach ($entry in $Config.modules.PSObject.Properties | Where-Object Name -Match '^custom_[a-f0-9]{32}$') {
+        if (-not (Enabled $entry.Name 'settings' 'backup' $Config)) { continue }
+        $item = $entry.Value.items.settings
+        $source = ResolveCustomSetting $item.path $item.kind
+        $type = if ($item.kind -eq 'File') { 'Leaf' } else { 'Container' }
+        if (-not (Test-Path -LiteralPath $source -PathType $type)) {
+            if ($RequireCustom) { throw "找不到自定义配置 $($item.path)，请在「调整范围」中重新选择或取消勾选。" }
+            continue
+        }
+        AddSpec $L $entry.Name 'settings' $source $item.kind 'None' $true $item.path
+    }
     return $L.ToArray()
 }
 function Portable([string]$Path) {
@@ -414,8 +465,17 @@ function CopyToPayload($Spec,[string]$Dest) {
             throw "备份目录不能放在待备份目录内：$($Spec.Path)"
         }
         New-Item -ItemType Directory -Path $Dest -Force | Out-Null
-        & robocopy $Spec.Path $Dest /E /COPY:DAT /R:1 /W:1 /XJ /NFL /NDL /NJH /NJS /XF @privateFiles /XD @privateDirectories | Out-Null
+        $excludedFiles = $privateFiles
+        $excludedDirs = $privateDirectories
+        if ($Spec.Module -like 'custom_*') {
+            $excludedFiles = GetCustomFileExclusions
+            $excludedDirs = GetCustomDirectoryExclusions
+        }
+        & robocopy $Spec.Path $Dest /E /COPY:DAT /R:1 /W:1 /XJ /NFL /NDL /NJH /NJS /XF @excludedFiles /XD @excludedDirs | Out-Null
         if ($LASTEXITCODE -ge 8) { throw "Robocopy 失败，退出码 $LASTEXITCODE" }
+        if ($Spec.Module -like 'custom_*' -and -not (Get-ChildItem -LiteralPath $Dest -File -Force -Recurse | Select-Object -First 1)) {
+            throw "所选目录为空或仅包含已排除的内容，请重新选择配置目录。"
+        }
         return $Dest
     }
     New-Item -ItemType Directory -Path $Dest -Force | Out-Null
@@ -434,7 +494,7 @@ function Backup([switch]$OneClick,[string]$ConfigJson) {
     New-Item -ItemType Directory -Path $set | Out-Null
     $records = New-Object 'System.Collections.Generic.List[object]'
     $counts = @{}
-    foreach ($s in @(GetSpecs)) {
+    foreach ($s in @(GetSpecs -RequireCustom)) {
         if (-not (Enabled $s.Module $s.Item "backup")) { continue }
         $k = "$($s.Module)|$($s.Item)"
         if (-not $counts.ContainsKey($k)) { $counts[$k] = 0 }
@@ -540,6 +600,9 @@ function CopyRestoreFile($Entry) {
     $temporary = Join-Path $directory ('.DeskPort-' + [Guid]::NewGuid().ToString('N') + '.tmp')
     try {
         Copy-Item -LiteralPath $Entry.source -Destination $temporary -Force
+        if ([IO.DriveInfo]::new([IO.Path]::GetPathRoot($Entry.source)).DriveType -eq 'CDRom') {
+            (Get-Item -LiteralPath $temporary -Force).IsReadOnly = $false
+        }
         if ((Get-FileHash -LiteralPath $temporary -Algorithm SHA256).Hash -ne $Entry.undo.hash) {
             throw '待恢复文件的内容校验失败。'
         }
@@ -705,6 +768,22 @@ function Restore([string]$SetPath,[switch]$OneClick,$Owner) {
                         $report += [pscustomobject]@{module=$r.module;item=$r.item;status='skipped';reason=$reason;missingSoftware=(-not $nppInstall)}
                         continue
                     }
+                } elseif ($r.module -match '^custom_[a-f0-9]{32}$') {
+                    $setting = (Prop $script:Cfg.modules $r.module).items.settings
+                    if ($r.item -ne 'settings' -or $r.kind -ne $setting.kind -or $r.portablePath -ne $setting.path) {
+                        throw [IO.IOException]::new('自定义项目与配置清单不一致。')
+                    }
+                    $target = ResolveCustomSetting $setting.path $setting.kind
+                    if ($r.kind -eq 'Directory') {
+                        $blockedFiles = GetCustomFileExclusions
+                        $blockedDirs = GetCustomDirectoryExclusions
+                        foreach ($child in GetBackupFiles $candidate.payload -IncludeDirectories) {
+                            if (($child.PSIsContainer -and $child.Name -in $blockedDirs) -or
+                                (-not $child.PSIsContainer -and ($blockedFiles | Where-Object { $child.Name -like $_ }))) {
+                                throw [IO.IOException]::new('自定义目录含有应排除的内容，已跳过。')
+                            }
+                        }
+                    }
                 } elseif ($OneClick) {
                     $match = MatchMigrationTarget $r $apps
                     if ($match.manualImport) {
@@ -809,7 +888,7 @@ function Restore([string]$SetPath,[switch]$OneClick,$Owner) {
     $reportDir = $null
     $reportError = $null
     try {
-        $destination = Join-Path (BackupRoot) 'reports'
+        $destination = Join-Path (GetDeskPortReportRoot) 'reports'
         New-Item -ItemType Directory -Path $destination -Force | Out-Null
         ConvertTo-Json -InputObject $report -Depth 10 | Set-Content -LiteralPath (Join-Path $destination ("restore_{0}.json" -f (Get-Date -Format "yyyyMMdd_HHmmss_fff"))) -Encoding UTF8
         $reportDir = $destination
@@ -973,7 +1052,11 @@ switch ($Mode) {
             $options = @{}
             if ($PSBoundParameters.ContainsKey('PortableRoot')) {
                 if ([string]::IsNullOrWhiteSpace($PortableRoot)) { throw '请选择保存位置。' }
-                $options.PortableRoot = $PortableRoot
+                if ($SingleFile -or $IsoImage) {
+                    $options.SingleFileRoot = $PortableRoot
+                    $options.IsoImage = $IsoImage
+                }
+                else { $options.PortableRoot = $PortableRoot }
             }
             & (Join-Path $Base 'BuildRestorePackage.ps1') -SetPath $sourceSet -ConfigJson $PackageConfigJson @options
             Write-Information -MessageData $summary -Tags 'DeskPort.PackageSummary'

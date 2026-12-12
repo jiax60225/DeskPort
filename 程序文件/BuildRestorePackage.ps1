@@ -1,7 +1,9 @@
 ﻿param(
     [Parameter(Mandatory=$true)][string]$SetPath,
     [Parameter(Mandatory=$true)][string]$ConfigJson,
-    [ValidateNotNullOrEmpty()][string]$PortableRoot
+    [ValidateNotNullOrEmpty()][string]$PortableRoot,
+    [ValidateNotNullOrEmpty()][string]$SingleFileRoot,
+    [switch]$IsoImage
 )
 $ErrorActionPreference = 'Stop'
 $baseDir = $PSScriptRoot
@@ -9,7 +11,7 @@ $projectRoot = Split-Path -Parent $baseDir
 $setName = (Get-Item -LiteralPath $SetPath).Name
 if ($setName -notmatch '^(DeskPortBackup|OfficeBackup)_\d{8}_\d{6}_\d{3}$') { throw "备份目录名称无效：$setName" }
 TestBackupSet $SetPath | Out-Null
-$buildRoot = ResolveContainedPath $projectRoot ('.tmp\package-' + [Guid]::NewGuid().ToString('N'))
+$buildRoot = ResolveContainedPath $projectRoot ('.tmp\p-' + [Guid]::NewGuid().ToString('N').Substring(16))
 $stage = Join-Path $buildRoot 'content'
 $runtime = Join-Path $stage 'DeskPort'
 $outputDir = ResolveContainedPath $projectRoot '恢复包'
@@ -58,6 +60,12 @@ try {
     }
     Write-Host "ZIP 解压及 SHA-256 校验通过：$checked 个备份文件。" -ForegroundColor Green
 
+    if ($PSBoundParameters.ContainsKey('SingleFileRoot')) {
+        Write-Progress -Activity '生成迁移包' -Status '正在生成独立恢复文件'
+        . (Join-Path $baseDir 'SingleFile.ps1')
+        PublishDeskPortFile $SingleFileRoot $zip $setName $stage -IsoImage:$IsoImage
+        return
+    }
     New-Item -ItemType Directory -Force -Path $outputDir | Out-Null
     if (Test-Path -LiteralPath $outputFile) {
         $history = ResolveContainedPath $outputDir '历史版本'

@@ -13,14 +13,110 @@
     return $box
 }
 
+function AddCustomSetting($Config,[string]$Path) {
+    $source = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
+    $kind = if ($source.PSIsContainer) { 'Directory' } else { 'File' }
+    $relative = Portable $source.FullName
+    [void](ResolveCustomSetting $relative $kind)
+    foreach ($existing in $Config.modules.PSObject.Properties | Where-Object Name -Like 'custom_*') {
+        $other = [string]$existing.Value.items.settings.path
+        if ($relative -eq $other -or $relative.StartsWith($other + '\',[StringComparison]::OrdinalIgnoreCase) -or
+            $other.StartsWith($relative + '\',[StringComparison]::OrdinalIgnoreCase)) {
+            throw '这个位置已经添加，或与已选的自定义目录重叠。'
+        }
+    }
+    $name = 'custom_' + [guid]::NewGuid().ToString('N')
+    $module = [pscustomobject]@{
+        enabled=$true
+        label=$source.Name
+        items=[pscustomobject]@{settings=[pscustomobject]@{path=$relative;kind=$kind;backup=$true;restore=$true}}
+    }
+    $Config.modules | Add-Member -NotePropertyName $name -NotePropertyValue $module
+    return $Config.modules.PSObject.Properties[$name]
+}
+
+function AddCustomCard($View,$List,$Config,$Entry) {
+    $module = $Entry.Value
+    $item = $module.items.settings
+    $card = [Windows.Controls.Border]::new()
+    $card.Style = $View.Window.FindResource('Card')
+    $card.Padding = '16,10'
+    $card.Margin = '0,0,6,8'
+    $panel = [Windows.Controls.StackPanel]::new()
+    $row = [Windows.Controls.DockPanel]::new()
+    $remove = [Windows.Controls.Button]::new()
+    $remove.Content = '移出范围'
+    $remove.ToolTip = '只移除迁移规则，不删除文件'
+    $remove.Tag = @{key=$Entry.Name;parent=$List;card=$card;modules=$Config.modules}
+    $remove.Add_Click({
+        param($sender,$eventArgs)
+        $info = $sender.Tag
+        $info.modules.PSObject.Properties.Remove($info.key)
+        $info.parent.Children.Remove($info.card)
+    })
+    [Windows.Controls.DockPanel]::SetDock($remove,'Right')
+    [void]$row.Children.Add($remove)
+    $enabled = NewDeskCheck $module 'enabled' '自定义'
+    [void]$row.Children.Add($enabled)
+    $label = [Windows.Controls.TextBox]::new()
+    $label.Text = $module.label
+    $label.MaxLength = 64
+    $label.Tag = $module
+    $label.Padding = '6,3'
+    $label.VerticalAlignment = 'Center'
+    $label.Margin = '0,0,15,0'
+    $label.ToolTip = '可修改显示名称'
+    $label.Add_TextChanged({ param($sender,$e) $sender.Tag.label = $sender.Text.Trim() })
+    [void]$row.Children.Add($label)
+    [void]$panel.Children.Add($row)
+    $details = [Windows.Controls.DockPanel]::new()
+    foreach ($flag in 'restore','backup') {
+        $caption = if ($flag -eq 'backup') { '备份' } else { '恢复' }
+        $check = NewDeskCheck $item $flag $caption
+        [Windows.Controls.DockPanel]::SetDock($check,'Right')
+        [void]$details.Children.Add($check)
+    }
+    $path = [Windows.Controls.TextBlock]::new()
+    $path.Text = $item.path
+    $path.TextWrapping = 'Wrap'
+    $path.Margin = '10,4,8,4'
+    $path.Foreground = '#475F7E'
+    [void]$details.Children.Add($path)
+    [void]$panel.Children.Add($details)
+    $card.Child = $panel
+    $List.Children.Insert(0,$card)
+    $card.BringIntoView()
+}
+
+function SelectCustomSetting([string]$Kind) {
+    if ($Kind -eq 'File') {
+        $picker = [Microsoft.Win32.OpenFileDialog]::new()
+        $picker.Title = '选择软件配置文件'
+        $picker.InitialDirectory = $env:APPDATA
+        if ($picker.ShowDialog()) { return $picker.FileName }
+    } else {
+        Add-Type -AssemblyName System.Windows.Forms
+        $picker = [Windows.Forms.FolderBrowserDialog]::new()
+        try {
+            $picker.Description = '选择单个软件的配置子目录，请勿选择安装目录或包含密码的目录。'
+            $picker.SelectedPath = $env:APPDATA
+            if ($picker.ShowDialog() -eq 'OK') { return $picker.SelectedPath }
+        } finally { $picker.Dispose() }
+    }
+}
+
 function ShowDeskPortScope($Config,$Owner) {
     $view = NewDeskPortWindow
     if ($Owner) { $view.Window.Owner = $Owner; $view.Window.WindowStartupLocation = 'CenterOwner' }
     $view.Heading.Text = '选择迁移内容'
-    $view.Subtitle.Text = '勾选需要的软件，展开可分别调整备份和恢复。'
+    $view.Subtitle.Text = '列表里没有？在下方添加配置文件或文件夹。请避开密码和令牌。'
     $view.Window.FindName('SummaryCard').Visibility = 'Collapsed'
     $list = $view.Window.FindName('ScopeList')
     foreach ($module in $Config.modules.PSObject.Properties) {
+        if ($module.Name -like 'custom_*') {
+            AddCustomCard $view $list $Config $module
+            continue
+        }
         $card = [Windows.Controls.Border]::new()
         $card.Style = $view.Window.FindResource('Card')
         $card.Padding = '14,6'
@@ -51,9 +147,27 @@ function ShowDeskPortScope($Config,$Owner) {
         $card.Child = $expander
         [void]$list.Children.Add($card)
     }
+    $add = {
+        param($sender,$e)
+        try {
+            $selected = SelectCustomSetting $sender.Tag
+            if (-not $selected) { return }
+            $entry = AddCustomSetting $Config $selected
+            AddCustomCard $view $list $Config $entry
+        } catch { [void][Windows.MessageBox]::Show($view.Window,$_.Exception.Message,'无法添加配置') }
+    }
+    AddDeskAction $view '添加配置文件' $add
+    $view.Actions.Children[0].Tag = 'File'
+    AddDeskAction $view '添加配置文件夹' $add
+    $view.Actions.Children[1].Tag = 'Directory'
     AddDeskAction $view '取消' { $view.Window.Close() }
     $view.Primary.Content = '保存范围'
-    $view.Primary.Add_Click({ $view.Window.DialogResult = $true })
+    $view.Primary.Add_Click({
+        foreach ($entry in $Config.modules.PSObject.Properties | Where-Object Name -Like 'custom_*') {
+            if (-not $entry.Value.label) { $entry.Value.label = Split-Path -Leaf $entry.Value.items.settings.path }
+        }
+        $view.Window.DialogResult = $true
+    })
     return $view.Window.ShowDialog()
 }
 
@@ -91,16 +205,18 @@ function UpdateDeskPortDestinations($View,$State,[array]$Drives) {
     $previous = $View.Destination.SelectedItem
     $State.Drives = $key
     $options = @($Drives) + @(
-        [pscustomobject]@{Kind='Local'; Label='这台电脑    ·    本地备份'; Path=$State.Local}
+        [pscustomobject]@{Kind='Local'; Label='这台电脑    ·    单文件备份'; Path=$State.Local}
         if ($State.CanSend) {
             [pscustomobject]@{Kind='Folder'; Label='选择移动硬盘或其他文件夹…'; Path=''}
         } else {
+            [pscustomobject]@{Kind='Folder'; Label='移动硬盘或其他文件夹    ·    便携版'; Path=''}
+            [pscustomobject]@{Kind='Iso'; Label='高级选项    ·    导出 ISO 镜像'; Path=$State.Local}
             [pscustomobject]@{Kind='Zip'; Label='高级选项    ·    导出 ZIP 文件'; Path=''}
         }
     )
     $View.Destination.ItemsSource = $options
     if ($previous) {
-        $View.Destination.SelectedItem = $options | Where-Object { $_.Path -eq $previous.Path -and $_.Volume -eq $previous.Volume } | Select-Object -First 1
+        $View.Destination.SelectedItem = $options | Where-Object { $_.Kind -eq $previous.Kind -and $_.Path -eq $previous.Path -and $_.Volume -eq $previous.Volume } | Select-Object -First 1
     } elseif ($Drives.Count -le 1) { $View.Destination.SelectedIndex = 0 }
     if (-not $View.Destination.SelectedItem) {
         $View.Hint.Text = '请选择要使用的设备，或选择本地备份。'
@@ -112,10 +228,15 @@ function UpdateDeskPortScope($View,$State) {
     $rows = @(GetSpecs $State.Config | Where-Object { Enabled $_.Module $_.Item 'backup' $State.Config })
     $State.HasItems = $rows.Count -gt 0
     $View.Primary.IsEnabled = $State.HasItems -and $null -ne $View.Destination.SelectedItem
-    if ($State.HasItems) {
+    $missing = @($State.Config.modules.PSObject.Properties | Where-Object {
+        $_.Name -like 'custom_*' -and (Enabled $_.Name 'settings' 'backup' $State.Config) -and $_.Name -notin $rows.Module
+    } | ForEach-Object { $_.Value.label })
+    $View.Notice.Text = if ($missing.Count) { "找不到 $($missing -join '、') 的配置，请在「调整范围」中重新添加或取消勾选。" } else { '' }
+    if ($missing.Count) { $State.HasItems = $false; $View.Primary.IsEnabled = $false }
+    if ($rows.Count) {
         $count = @($rows.Module | Sort-Object -Unique).Count
-        $View.Label.Text = "已选 $count 款软件"
-        $View.Summary.Text = FormatMigrationModules $rows
+        $View.Label.Text = "已选 $count 项"
+        $View.Summary.Text = FormatMigrationModules $rows $State.Config
     } else {
         $View.Label.Text = '还没有可备份的配置'
         $View.Summary.Text = '请点「调整范围」，选择这台电脑上的软件。'
@@ -138,7 +259,7 @@ function SelectDeskPortFolder {
 
 function ShowDeskPortWorkspace($Config,[string]$ConfigPath,[string]$OriginalHash,[string]$ToolScript) {
     $view = NewDeskPortWindow
-    $local = ResolveContainedPath (Split-Path -Parent $PSScriptRoot) '恢复包\本地迁移'
+    $local = ResolveContainedPath (Split-Path -Parent $PSScriptRoot) '恢复包'
     $state = @{Config=$Config; Hash=$OriginalHash; Worker=$null; Local=$local; Finished=$false}
     $view.Scope.Visibility = 'Visible'
     $view.DestinationCard.Visibility = 'Visible'
@@ -152,8 +273,13 @@ function ShowDeskPortWorkspace($Config,[string]$ConfigPath,[string]$OriginalHash
                 'Folder' { '选择位置并发送' }
                 default  { '请选择保存位置' }
             }
-            $view.Hint.Text = if ($choice.Kind -eq 'Local') { '换机时插入 U 盘，在上方选择设备即可发送。' }
-                else { '仅发送本次备份。请等备份位置打开后再安全弹出设备。' }
+            if ($choice.Kind -eq 'Local') {
+                $view.Summary.Text = $state.LocalInstructions
+                $view.Hint.Text = '也可以在上方选择移动设备，直接发送本次备份。'
+            } elseif ($choice) {
+                $view.Summary.Text = '发送完成后，将设备接入新电脑，双击「恢复工作环境.wsf」。请保留旁边的 DeskPortData 文件夹。'
+                $view.Hint.Text = '仅发送本次备份。请等备份位置打开后再安全弹出设备。'
+            }
             return
         }
         switch ($choice.Kind) {
@@ -163,7 +289,15 @@ function ShowDeskPortWorkspace($Config,[string]$ConfigPath,[string]$OriginalHash
             }
             'Local' {
                 $view.Primary.Content = '备份到本机'
-                $view.Hint.Text = '保存在「恢复包 / 本地迁移」。也可以插入 U 盘后选择设备。'
+                $view.Hint.Text = '只复制一个文件到新电脑，双击即可预览恢复。请先关闭相关软件。'
+            }
+            'Folder' {
+                $view.Primary.Content = '选择位置并迁移'
+                $view.Hint.Text = '将恢复入口和数据文件夹一起写入所选位置，适合直接连接新电脑的移动硬盘。'
+            }
+            'Iso' {
+                $view.Primary.Content = '导出 ISO'
+                $view.Hint.Text = '双击镜像后，打开里面的「开始恢复.wsf」。'
             }
             'Zip' {
                 $view.Primary.Content = '导出 ZIP'
@@ -204,10 +338,12 @@ function ShowDeskPortWorkspace($Config,[string]$ConfigPath,[string]$OriginalHash
                 try { $destination = SelectDeskPortFolder } finally { $state.Choosing = $false }
                 if (-not $destination) { return }
             }
-            if ($choice.Kind -eq 'Local') { [void][IO.Directory]::CreateDirectory($local) }
+            if ($choice.Kind -in 'Local','Iso') { [void][IO.Directory]::CreateDirectory($destination) }
             $state.Worker = [PowerShell]::Create()
             $json = ConvertTo-Json -InputObject $state.Config -Depth 100
             [void]$state.Worker.AddCommand($ToolScript).AddParameter('Mode','Package').AddParameter('PackageConfigJson',$json)
+            if ($choice.Kind -eq 'Local') { [void]$state.Worker.AddParameter('SingleFile',$true) }
+            if ($choice.Kind -eq 'Iso') { [void]$state.Worker.AddParameter('IsoImage',$true) }
             if ($state.CanSend) { [void]$state.Worker.AddParameter('BackupSet',$state.BackupSet) }
             if ($choice.Kind -ne 'Zip') { [void]$state.Worker.AddParameter('PortableRoot',$destination) }
             $state.Invocation = $state.Worker.BeginInvoke()
@@ -258,10 +394,15 @@ function ShowDeskPortWorkspace($Config,[string]$ConfigPath,[string]$OriginalHash
             $view.Label.Text = '接下来'
             $view.Summary.Text = switch ($choice.Kind) {
                 'USB' { '安全弹出 U 盘，插入新电脑，双击「恢复工作环境.wsf」。' }
-                'Local' { '在这台电脑上可直接打开备份。换机时发送到移动设备，在新电脑上双击「恢复工作环境.wsf」。' }
+                'Local' {
+                    $name = [IO.Path]::GetFileName($state.OutputPath)
+                    "只复制「$name」到新电脑，双击即可预览。确认后点击「一键恢复」。"
+                }
+                'Iso' { "将「$([IO.Path]::GetFileName($state.OutputPath))」复制到新电脑。双击打开，再双击里面的「开始恢复.wsf」。" }
                 'Folder' { '发送成功。请在新电脑上双击「恢复工作环境.wsf」。' }
                 'Zip' { '将 ZIP 复制到新电脑，全部解压后双击「开始恢复.wsf」。' }
             }
+            if ($state.CanSend) { $state.LocalInstructions = $view.Summary.Text }
             $state.Finished = $true
             $view.Primary.Content = '打开备份位置并完成'
             $openAfterSend = $sending

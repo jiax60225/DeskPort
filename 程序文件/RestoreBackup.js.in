@@ -1,0 +1,38 @@
+var shell = new ActiveXObject("WScript.Shell");
+var env = shell.Environment("Process");
+env("DeskPortBackup") = WScript.ScriptFullName;
+env("DeskPortAction") = WScript.Arguments.Named.Exists("verify") ? "Verify" : "Preview";
+var ps = shell.ExpandEnvironmentStrings("%SystemRoot%") + "\\System32\\WindowsPowerShell\\v1.0\\powershell.exe";
+var command = [
+    "$ErrorActionPreference = 'Stop';",
+    "$env:PSModulePath = (Join-Path $PSHOME 'Modules') + ';' + $env:PSModulePath;",
+    "Add-Type -AssemblyName System.IO.Compression.FileSystem;",
+    "$work = Join-Path ([IO.Path]::GetTempPath()) ('DeskPort-' + [guid]::NewGuid().ToString('N').Substring(16));",
+    "$null = New-Item -ItemType Directory -Path $work; $code = 1;",
+    "try {",
+    "  $zip = Join-Path $work 'backup.zip';",
+    "  $inputFile = [IO.File]::OpenText($env:DeskPortBackup);",
+    "  try {",
+    "    while ($inputFile.ReadLine() -ne '//DeskPortArchive') { if ($inputFile.EndOfStream) { throw 'Missing DeskPort backup.' } };",
+    "    $outputFile = [IO.File]::Open($zip,[IO.FileMode]::CreateNew);",
+    "    try {",
+    "      while (-not $inputFile.EndOfStream) {",
+    "        $bytes = [Convert]::FromBase64String($inputFile.ReadLine().Substring(2));",
+    "        $outputFile.Write($bytes,0,$bytes.Length)",
+    "      }",
+    "    } finally { $outputFile.Dispose() }",
+    "  } finally { $inputFile.Dispose() };",
+    "  if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne '__HASH__') { $code = 2; throw 'Backup damaged. Please copy the original file again.' };",
+    "  [IO.Compression.ZipFile]::ExtractToDirectory($zip,$work);",
+    "  $app = Join-Path $work 'DeskPort\\DeskPort.ps1';",
+    "  $set = Join-Path $work 'DeskPort\\transfer\\__SET__';",
+    "  if ($env:DeskPortAction -eq 'Verify') { & $app -Mode Verify -BackupSet $set }",
+    "  else { & $app -Mode Import -BackupSet $set -Gui -SingleFile 6>$null | Out-Null };",
+    "  $code = 0",
+    "} catch { if ($env:DeskPortAction -eq 'Verify') { [Console]::Error.WriteLine($_.Exception.Message) }",
+    "  else { Add-Type -AssemblyName PresentationFramework; [void][Windows.MessageBox]::Show($_.Exception.Message,'DeskPort') } }",
+    "finally { Remove-Item -LiteralPath $work -Recurse -Force };",
+    "exit $code"
+].join(" ");
+WScript.Quit(shell.Run('"' + ps + '" -NoProfile -STA -ExecutionPolicy RemoteSigned -Command "' + command + '"', 0, true));
+//DeskPortArchive

@@ -131,12 +131,12 @@ try {
     })
     ConvertTo-Json -InputObject $hashes | Set-Content -LiteralPath (Join-Path $published 'sha256.json') -Encoding UTF8
 
-    $packageProject = Join-Path $fixture 'package-project'
+    $packageProject = Join-Path $fixture 'app'
     $packageProgram = Join-Path $packageProject 'program'
     New-Item -ItemType Directory -Path (Join-Path $packageProgram 'config'),(Join-Path $packageProject '.tmp') -Force | Out-Null
     Get-ChildItem -LiteralPath $Base -File -Filter '*.ps1' | Copy-Item -Destination $packageProgram
     Copy-Item -LiteralPath (Join-Path $workspace 'DeskPort.wsf') -Destination $packageProject
-    Copy-Item -LiteralPath (Join-Path $Base 'DeskPort.xaml') -Destination $packageProgram
+    Copy-Item -LiteralPath (Join-Path $Base 'DeskPort.xaml'),(Join-Path $Base 'RestoreBackup.js.in') -Destination $packageProgram
     Copy-Item -LiteralPath $SoftwarePath -Destination (Join-Path $packageProgram 'config\software.json')
     $builder = Join-Path $packageProgram 'BuildRestorePackage.ps1'
     $configJson = Get-Content -LiteralPath $ConfigPath -Raw -Encoding UTF8
@@ -168,6 +168,83 @@ try {
     Assert-Condition ((& $builder -SetPath $published -ConfigJson $configJson) -eq $package) 'Rebuild did not publish the ZIP.'
     $history = @(Get-ChildItem -LiteralPath (Join-Path $packageProject '恢复包\历史版本') -File -Filter '*.zip')
     Assert-Condition ($history.Count -eq 1 -and (Get-FileHash -LiteralPath $history[0].FullName).Hash -eq $packageHash) 'The original ZIP was not archived.'
+
+    # The single file must validate without adjacent runtime files, even after a rename.
+    $single = Join-Path $fixture '仅一份文件'
+    [void][IO.Directory]::CreateDirectory($single)
+    $one = & $builder -SetPath $published -ConfigJson $configJson -SingleFileRoot $single
+    Assert-Condition ((Split-Path -Leaf $one) -eq '随迁.wsf' -and @(Get-ChildItem -LiteralPath $single -Force).Count -eq 1) 'Single-file output depends on extra files.'
+    $isolated = Join-Path $fixture '新电脑'
+    [void][IO.Directory]::CreateDirectory($isolated)
+    $alone = Join-Path $isolated '我的配置.wsf'
+    [IO.File]::Copy($one,$alone)
+    $oldTemp=$env:TEMP; $oldTmp=$env:TMP
+    try {
+        $env:TEMP=$fixture; $env:TMP=$fixture
+        & "$env:WINDIR\System32\cscript.exe" //B //NoLogo $alone /verify
+        Assert-Condition ($LASTEXITCODE -eq 0) 'Isolated WSF verification failed.'
+        $broken=[IO.File]::ReadAllText($alone).Replace('id="Archive">UEs','id="Archive">AEs')
+        Assert-Condition ($broken -ne [IO.File]::ReadAllText($alone)) 'Expected an embedded ZIP.'
+        [IO.File]::WriteAllText($alone,$broken)
+        & "$env:WINDIR\System32\cscript.exe" //B //NoLogo $alone /verify
+        Assert-Condition ($LASTEXITCODE -ne 0) 'Corrupt single-file backup was accepted.'
+    } finally { $env:TEMP=$oldTemp; $env:TMP=$oldTmp }
+    $originalSingleHash=(Get-FileHash -LiteralPath $one).Hash
+    $secondSingle = & $builder -SetPath $published -ConfigJson $configJson -SingleFileRoot $single
+    Assert-Condition ((Split-Path -Leaf $secondSingle) -eq '随迁2.wsf' -and (Get-FileHash -LiteralPath $one).Hash -eq $originalSingleHash) 'Existing single-file backup was replaced.'
+    . (Join-Path $packageProgram 'SingleFile.ps1')
+    $large = Join-Path $fixture 'DeskPortBackup_20260201_000000_000'
+    Copy-Item -LiteralPath $published -Destination $large -Recurse -Force
+    $bytes = [byte[]]::new(1MB)
+    [Random]::new(123).NextBytes($bytes)
+    [IO.File]::WriteAllBytes((Join-Path $large 'payload\scripts\large.bin'),$bytes)
+    $nested = 'payload\scripts\plugins\entry8\lib\runtimes\win-arm64\native\layout.xml'
+    [void][IO.Directory]::CreateDirectory((Split-Path -Parent (Join-Path $large $nested)))
+    [IO.File]::WriteAllText((Join-Path $large $nested),'<settings/>')
+    Write-TestManifest $large $manifest
+    $scriptFile = & $builder -SetPath $large -ConfigJson $configJson -SingleFileRoot $single
+    Assert-Condition ((Split-Path -Leaf $scriptFile) -eq '随迁.js' -and (Get-Item -LiteralPath $scriptFile).Length -gt 1MB) 'Large backups must open directly.'
+    $direct = Join-Path $fixture '单独复制'
+    [void][IO.Directory]::CreateDirectory($direct)
+    $copy = Join-Path $direct '我的设置 01.js'
+    [IO.File]::Copy($scriptFile,$copy)
+    $before = (Get-FileHash -LiteralPath $copy).Hash
+    try {
+        # Reproduce a deep plug-in path in a long user temp directory.
+        $suffix = "\DeskPort-0123456789abcdef\DeskPort\transfer\$(Split-Path -Leaf $large)\$nested"
+        $tempRoot = Join-Path $fixture ('t' * [Math]::Max(1,248 - $suffix.Length - $fixture.Length - 1))
+        [void][IO.Directory]::CreateDirectory($tempRoot)
+        $env:TEMP=$tempRoot; $env:TMP=$tempRoot
+        & cscript.exe //B //NoLogo $copy /verify | Out-Null
+        Assert-Condition ($LASTEXITCODE -eq 0 -and (Get-FileHash -LiteralPath $copy).Hash -eq $before) 'Standalone JS verification failed.'
+        $content = [IO.File]::ReadAllText($copy)
+        $broken = $content.Replace("//DeskPortArchive`r`n//UEs","//DeskPortArchive`r`n//AEs")
+        Assert-Condition ($broken -ne $content) 'No embedded archive.'
+        [IO.File]::WriteAllText($copy,$broken,[Text.Encoding]::ASCII)
+        & cscript.exe //B //NoLogo $copy /verify | Out-Null
+        Assert-Condition ($LASTEXITCODE -eq 2) 'Corrupt JS backup did not fail SHA-256 verification.'
+        Assert-Condition (-not (Get-ChildItem -LiteralPath $tempRoot -Directory -Filter 'DeskPort-*')) 'JS temporary extraction left behind.'
+        Assert-Condition (@(Get-ChildItem -LiteralPath $direct -Force).Count -eq 1) 'JS required adjacent files.'
+    } finally { $env:TEMP=$oldTemp; $env:TMP=$oldTmp }
+    $iso = & $builder -SetPath $large -ConfigJson $configJson -SingleFileRoot $single -IsoImage
+    Assert-Condition ($iso -like '*.iso' -and (Get-Item -LiteralPath $iso).Length -gt 1MB) 'Large archive was truncated.'
+    $other = Join-Path $fixture '新电脑 大备份'
+    [void][IO.Directory]::CreateDirectory($other)
+    $moved = Join-Path $other '我的设置.iso'
+    [IO.File]::Copy($iso,$moved)
+    $verifyImage = Join-Path $fixture 'read-image'
+    [void][IO.Directory]::CreateDirectory($verifyImage)
+    & "$env:WINDIR\System32\tar.exe" -xf $moved -C $verifyImage
+    $largeCopy = Join-Path $verifyImage ('DeskPort\transfer\' + (Split-Path -Leaf $large))
+    Assert-Condition ($LASTEXITCODE -eq 0 -and [IO.File]::Exists((Join-Path $verifyImage '开始恢复.wsf')) -and
+        (TestBackupSet $largeCopy) -eq (TestBackupSet $large) -and
+        (Get-FileHash -LiteralPath (Join-Path $largeCopy 'sha256.json')).Hash -eq (Get-FileHash -LiteralPath (Join-Path $large 'sha256.json')).Hash) 'Large single-file verification failed.'
+    $data = [IO.File]::ReadAllBytes($moved)
+    $data[500KB] = $data[500KB] -bxor 1
+    [IO.File]::WriteAllBytes($moved,$data)
+    try { TestDeskPortImage $moved $verifyImage (Join-Path $fixture 'broken-image') (Split-Path -Leaf $large); throw 'Corrupt image was accepted.' }
+    catch { if ($_.Exception.Message -notmatch 'SHA-256') { throw } }
+    Write-Host 'PASS: small WSF, standalone JS and optional ISO verification, isolation, rename, tampering and conflict.'
 
     # Portable output uses the same runtime as ZIP but must open directly from the target.
     $device = Join-Path $fixture '模拟 U 盘'
@@ -273,6 +350,60 @@ try {
         [IO.Directory]::Delete($scriptsTarget)
     }
 
+    # A user-selected folder and file follow the target profile; keep the original test sets untouched.
+    . (Join-Path $Base 'MigrationSettings.ps1')
+    $customConfig = '{"modules":{}}' | ConvertFrom-Json
+    $oldApp = $env:APPDATA
+    $oldMode = $Mode
+    $oldConfigPath = $ConfigPath
+    try {
+        $env:APPDATA=Join-Path $fixture 'from'
+        $customDir = Join-Path $env:APPDATA 'MyApp\settings'
+        [void][IO.Directory]::CreateDirectory($customDir)
+        $customFile = Join-Path $env:APPDATA 'MyApp\layout.ini'
+        [IO.File]::WriteAllText($customFile,'file data')
+        [IO.File]::WriteAllText((Join-Path $customDir 'favorite.txt'),'folder data')
+        [IO.File]::WriteAllText((Join-Path $customDir '.env'),'excluded')
+        [IO.File]::WriteAllText((Join-Path $customDir 'token.txt'),'excluded')
+        $added = AddCustomSetting $customConfig $customDir
+        $fileRule = AddCustomSetting $customConfig $customFile
+        Assert-Condition ($added.Value.items.settings.path -eq '%APPDATA%\MyApp\settings') 'Custom path was not portable.'
+        try { AddCustomSetting $customConfig $customDir; throw 'Accepted a duplicate.' } catch { if ($_.Exception.Message -notmatch '重叠') { throw } }
+        foreach ($invalid in 'C:\Windows\config','%APPDATA%\..\outside','%USERPROFILE%\.ssh\config','%APPDATA%\JetBrains\IdeaIC\options','%APPDATA%\MyApp\.env','%APPDATA%\MyApp\token.txt','%APPDATA%\MyApp\secret.json','%APPDATA%\MyApp\Startup\sample.ini','%APPDATA%\MyApp\run.exe') {
+            $blocked=$false
+            try { [void](ResolveCustomSetting $invalid 'File') } catch { $blocked=$true }
+            Assert-Condition $blocked "Unsafe selection accepted: $invalid"
+        }
+        try { AddCustomSetting $customConfig (Join-Path $customDir 'favorite.txt'); throw 'Accepted nested file.' }
+        catch { if ($_.Exception.Message -notmatch '重叠') { throw } }
+        $fileRule.Value.items.settings.backup=$false
+        Assert-Condition (-not (GetSpecs $customConfig | Where-Object Module -eq $fileRule.Name)) 'Disabled custom file was included.'
+        $fileRule.Value.items.settings.backup=$true
+        $ConfigPath=Join-Path $fixture 'custom.json'
+        $customJson = $customConfig | ConvertTo-Json -Depth 12
+        Set-Content -LiteralPath $ConfigPath -Value $customJson -Encoding UTF8
+        $Mode='Package'
+        $customSet = Backup -OneClick -ConfigJson $customJson
+        $isolatedSet = Join-Path $fixture 'custom-set'
+        [IO.Directory]::Move($customSet,$isolatedSet)
+        $env:APPDATA=Join-Path $fixture 'to'
+        try { [void](GetSpecs $customConfig -RequireCustom); throw 'Missing custom configuration was ignored.' }
+        catch { if ($_.Exception.Message -notmatch '找不到自定义配置') { throw } }
+        $Mode='Import'
+        $script:decision='OK'
+        Restore $isolatedSet -OneClick
+        Assert-Condition ($script:previewPlan.Count -eq 2 -and
+            [IO.File]::ReadAllText((Join-Path $env:APPDATA 'MyApp\layout.ini')) -eq 'file data' -and
+            [IO.File]::ReadAllText((Join-Path $env:APPDATA 'MyApp\settings\favorite.txt')) -eq 'folder data' -and
+            -not (Get-ChildItem -LiteralPath $isolatedSet -Recurse -File -Force | Where-Object Name -in '.env','token.txt')) 'Custom transfer failed.'
+        & (Join-Path $script:snapshot 'RollbackRestore.ps1')
+        Assert-Condition (-not (Test-Path -LiteralPath (Join-Path $env:APPDATA 'MyApp\layout.ini'))) 'Custom undo failed.'
+        Write-Host 'PASS: custom file and folder, exclusions, duplicate rejection, portable restore and rollback.'
+    } finally {
+        $env:APPDATA=$oldApp
+        $ConfigPath=$oldConfigPath
+        $Mode=$oldMode
+    }
     $script:decision = 'OK'
     $script:injectReadFailure = $true
     function Get-FileHash {

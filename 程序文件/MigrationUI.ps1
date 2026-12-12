@@ -3,7 +3,12 @@
     Add-Type -AssemblyName System.Drawing
     [Windows.Forms.Application]::EnableVisualStyles()
 }
-function GetMigrationModuleLabel([string]$Module) {
+function GetMigrationModuleLabel([string]$Module,$Config=$script:Cfg) {
+    if ($Module -like 'custom_*') {
+        $display = $Config.modules.$Module.label
+        if ($display) { return $display }
+        return '自定义软件'
+    }
     $labels = @{
         notepadpp='Notepad++'; dbeaver='DBeaver'; idea='IntelliJ IDEA'; codex='Codex'
         powershell='PowerShell'; windowsTerminal='Windows Terminal'; git='Git'; maven='Maven'; jdk='JDK'
@@ -21,8 +26,8 @@ function GetMigrationItemLabel([string]$Item) {
     if ($labels[$Item]) { return $labels[$Item] }
     return $Item
 }
-function FormatMigrationModules($Rows) {
-    $labels = $Rows | Select-Object -ExpandProperty module -Unique | ForEach-Object { GetMigrationModuleLabel $_ }
+function FormatMigrationModules($Rows,$Config=$script:Cfg) {
+    $labels = $Rows | Select-Object -ExpandProperty module -Unique | ForEach-Object { GetMigrationModuleLabel $_ $Config }
     return ($labels -join '、')
 }
 function NewDeskPortWindow {
@@ -66,6 +71,9 @@ function ConfirmMigrationRestore($Plan,$Skipped,[string]$BackupLabel,[string]$Jd
     $inventoryOnly = $inventories.Count -gt 0 -and -not $count -and -not $Skipped -and -not $InstallResults
     $summary = "备份：$BackupLabel"
     if ($SourceComputer) { $summary += "`r`n来源电脑：$SourceComputer　当前电脑：$env:COMPUTERNAME" }
+    foreach ($custom in $Plan | Where-Object module -like 'custom_*') {
+        $summary += "`r`n$(GetMigrationModuleLabel $custom.module) 将写入 $($custom.target)"
+    }
     $detailsLabel = '查看详情'
     if ($inventoryOnly) {
         $inventoryLabel = if ($inventories.Count -gt 1) { '迁移清单' } elseif ($JdkDetails) { 'JDK 清单' } else { 'PowerShell 清单' }
